@@ -1,0 +1,12 @@
+stateDiagram-v2
+    [*] --> Boot
+    Boot --> Provisioning: немає Wi-Fi / ключа у NVS
+    Boot --> Connecting: налаштування є
+    Provisioning --> Connecting: користувач зберіг дані
+    Connecting --> Idle: Wi-Fi підключено
+    Connecting --> Provisioning: 3 невдалі спроби
+    Idle --> Sending: натискання (після антибрязкоту)
+    Sending --> Idle: 2xx — зелене блимання
+    Sending --> Queued: помилка мережі / 5xx
+    Queued --> Sending: повтор із наростаючою затримкою
+    Idle --> Provisioning: утримання кнопки 10 c

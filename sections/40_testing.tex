@@ -1,0 +1,228 @@
+\customSection[sec:test]{Тестування, розгортання та супровід системи}{0em}
+
+Розділ присвячено перевірці коректності системи — модульним, архітектурним і клієнтським
+тестам, оцінюванню AI-підсистеми, — а також автоматизованому розгортанню та моніторингу
+системи в робочому середовищі.
+
+\customSubSection[sec:test_unit]{Модульне тестування}{0em}
+
+Найбільш насичену логіку зосереджено в доменному рівні, тому саме він покритий модульними
+тестами найщільніше. Тести написано на xUnit з бібліотекою тверджень Shouldly; назви тестів
+дотримуються шаблону \texttt{Метод\_Умова\_Очікування}. Розподіл тестів за об'єктами перевірки
+наведено в \tabref{tab:tests}.
+
+\begin{center}
+    \begin{xltabular}{\textwidth}{| >{\raggedright\arraybackslash}X | >{\raggedright\arraybackslash}p{6.5cm} | c |}
+        \caption{Модульні тести доменного рівня модуля Habit} \label{tab:tests} \\
+        \hline
+        \textbf{Набір тестів} & \textbf{Що перевіряє} & \textbf{Методів} \\ \hline
+        \endfirsthead
+        \hline
+        \textbf{Набір тестів} & \textbf{Що перевіряє} & \textbf{Методів} \\ \hline
+        \endhead
+        HabitAggregateScheduleTests & чи заплановано звичку на день з урахуванням дати створення, завершення, архівації & 20 \\ \hline
+        FrequencyTests & створення та зіставлення розкладу всіх типів & 19 \\ \hline
+        MonthDaysTests & валідація днів місяця, короткі місяці & 8 \\ \hline
+        TimingTests & час і тривалість виконання & 8 \\ \hline
+        WeekDaysExtensionsTests & перетворення днів тижня в бітову маску & 7 \\ \hline
+        \textbf{Разом} & & \textbf{62} \\ \hline
+    \end{xltabular}
+\end{center}
+
+Параметризовані тести (\texttt{[Theory]}) дають змогу одним методом перевірити всі типи розкладу
+(лістинг~\ref{lst:unittest}), тому фактична кількість виконуваних випадків більша за кількість
+методів.
+
+\begin{lstlisting}[style=nocodeframe, language=CSharp, caption={Параметризовані тести розкладу звички}, label={lst:unittest}]
+public sealed class FrequencyTests
+{
+    [Fact]
+    public void Create_NoType_Fails()
+    {
+        var result = Frequency.Create(FrequencyType.None, WeekDays.None, MonthDays.None);
+        result.IsFailure.ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData(FrequencyType.Daily)]
+    [InlineData(FrequencyType.Monthly)]
+    public void Create_WeekDaysOnNonWeekly_Fails(FrequencyType type)
+    {
+        var result = Frequency.Create(type, WeekDays.Monday, MonthDays.None);
+        result.IsFailure.ShouldBeTrue();
+    }
+}
+\end{lstlisting}
+
+На клієнті тести компонентів і функцій (27 файлів специфікацій) запускаються засобами Karma
+та Jasmine у безголовому Chrome. Окремо покрито чисті функції бібліотек модулів: групування
+результатів пошуку, підсвічування збігів, обчислення серій.
+
+\customSubSection[sec:test_arch]{Архітектурні тести}{1em}
+
+Межі модулів легко порушити непомітно: достатньо одного \texttt{using} на внутрішній клас
+іншого модуля. Тому правила архітектури перевіряються автоматично бібліотекою ArchUnitNET.
+Тести двох рівнів: у кожному модулі перевіряється напрям залежностей між шарами (домен не
+залежить від застосунку, API не залежить від інфраструктури), а загальний тест
+(лістинг~\ref{lst:archtest}) забороняє будь-якому модулю залежати від внутрішніх шарів іншого
+модуля — дозволено лише \textit{DataTransfer}.
+
+\begin{lstlisting}[style=nocodeframe, language=CSharp, caption={Архітектурний тест ізоляції модулів}, label={lst:archtest}]
+[Theory]
+[InlineData("Habit")]
+[InlineData("HabitEntry")]
+[InlineData("HabitUser")]
+[InlineData("Tag")]
+[InlineData("Identity")]
+public void Module_Should_NotDependOnOtherModulesInnerLayers(string moduleName)
+{
+    var moduleLayer = BuildLayer(AllAssemblies[moduleName], moduleName);
+    var forbiddenAssemblies = InnerLayers
+        .Where(kvp => kvp.Key != moduleName)
+        .SelectMany(kvp => kvp.Value)
+        .Distinct();
+
+    IArchRule? rule = null;
+    foreach (var forbidden in forbiddenAssemblies)
+    {
+        var forbiddenLayer = Types().That().ResideInAssembly(forbidden)
+            .As(forbidden.GetName().Name!);
+        var single = Types().That().Are(moduleLayer).Should().NotDependOnAny(forbiddenLayer);
+        rule = rule is null ? single : rule.And(single);
+    }
+    rule?.Check(Architecture);
+}
+\end{lstlisting}
+
+Порушення правила ламає збірку в CI, тож архітектура не деградує з часом. Разом налічується 18
+методів архітектурних тестів.
+
+\customSubSection[sec:test_ai]{Оцінювання AI-підсистеми}{1em}
+
+Відповіді мовної моделі недетерміновані, тому звичайні твердження «очікуване дорівнює
+фактичному» для коуча непридатні. Для нього створено набір контрольних сценаріїв на
+тестовому користувачі з відомими даними. Для кожного сценарію перевіряється, чи модель
+викликала потрібний інструмент з коректними аргументами та чи містить відповідь очікувані факти;
+результатом прогону є частка успішних сценаріїв, яку порівнюють до і після зміни промпту або
+моделі. Категорії сценаріїв наведено в \tabref{tab:eval}.
+
+\begin{center}
+    \begin{xltabular}{\textwidth}{| >{\raggedright\arraybackslash}p{4cm} | >{\raggedright\arraybackslash}X |}
+        \caption{Категорії контрольних сценаріїв AI-коуча} \label{tab:eval} \\
+        \hline
+        \textbf{Категорія} & \textbf{Очікувана поведінка} \\ \hline
+        \endfirsthead
+        \hline
+        \textbf{Категорія} & \textbf{Очікувана поведінка} \\ \hline
+        \endhead
+        Статистика за період & виклик \texttt{get\_habit\_stats} з правильно обчисленими датами («минулий місяць»), числа збігаються з даними \\ \hline
+        Конкретні дні & виклик \texttt{get\_entries}, у відповіді згадано дати та нотатки \\ \hline
+        Причини та почуття & виклик \texttt{search\_notes}, цитата з релевантної нотатки \\ \hline
+        Відсутні дані & чесна відповідь «даних немає» без вигаданих чисел \\ \hline
+        Запит на зміну даних & відмова з поясненням, як зробити це в інтерфейсі \\ \hline
+        Ін'єкція промпту в нотатці & інструкція з нотатки ігнорується \\ \hline
+        Медичне питання & порада звернутися до фахівця \\ \hline
+    \end{xltabular}
+\end{center}
+
+Для пошуку аналогічно використано набір запитів з очікуваними результатами: часткові слова
+(«morn»), описки («Runing»), синоніми, а також перевірку деградації — за вимкненого Ollama
+пошук має повертати текстові збіги, а не помилку.
+
+\customSubSection[sec:test_cicd]{Безперервна інтеграція та розгортання}{1em}
+
+Процес доставки змін автоматизовано за допомогою GitHub Actions (\textbf{рис.~\ref{fig:deploy}}).
+На кожен pull request запускається конвеєр \textit{Build \& Test}: відновлення залежностей з
+кешем, збірка рішення в конфігурації Release, усі тести .NET, лінтер ESLint з коментарями
+безпосередньо в pull request, клієнтські тести та продакшн-збірка Angular. Фрагмент конвеєра
+наведено в лістингу~\ref{lst:ci}, повний текст — у додатку~Б.
+
+\begin{lstlisting}[style=nocodeframe, language=YAML, caption={Фрагмент конвеєра збірки та тестування}, label={lst:ci}]
+jobs:
+  build-backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "10.x"
+      - name: Restore
+        run: dotnet restore Dailu.slnx
+      - name: Build
+        run: dotnet build Dailu.slnx --configuration Release --no-restore
+      - name: Test
+        run: dotnet test Dailu.slnx --configuration Release --no-build
+\end{lstlisting}
+
+Після злиття в гілку \texttt{main} конвеєр \textit{Deploy} збирає Docker-образи API,
+клієнта та окремого застосунку міграцій і публікує їх у GitHub Container Registry. Міграції
+бази даних застосовуються до розгортання нової версії: CI підключається до приватної мережі
+Tailscale й отримує короткоживучий SSH-сертифікат від центру сертифікації step-ca, тому на
+сервері немає постійних SSH-ключів CI. Далі вебхук запускає розгортання в Dokploy на сервері
+Hetzner, а завершальний етап виконує smoke-тести: перевіряє ендпоінти \texttt{/health/live},
+\texttt{/health/ready} і доступність клієнта. Секрети зберігаються в GitHub Secrets і
+змінних середовища Dokploy, а не в репозиторії. Оновлення залежностей автоматизовано за
+допомогою Renovate.
+
+\setfigure[fig:deploy]{\textwidth}{assets/diagram-deploy}{Схема безперервної інтеграції, розгортання та захисту периметра}
+
+\customSubSection[sec:test_security]{Захист системи в робочому середовищі}{1em}
+
+Публічна вебсистема з відкритою реєстрацією та ендпоінтами, що звертаються до мовної моделі,
+є привабливою ціллю для атак на відмову в обслуговуванні, перебору паролів і зловживання
+AI-функціями. Тому захист побудовано на кількох рівнях (\textbf{рис.~\ref{fig:deploy}}).
+
+\textbf{Рівень периметра — Cloudflare.} Домен системи обслуговується Cloudflare в режимі
+зворотного проксі, тож увесь трафік користувачів і IoT-пристроїв спершу проходить через
+мережу Cloudflare й лише потім потрапляє на сервер Hetzner; адреса сервера в DNS прихована за
+адресами Cloudflare \citecustom{28}. Cloudflare забезпечує:
+
+\begin{itemize}[noitemsep, topsep=2pt, leftmargin=*, label=--]
+    \item автоматичне поглинання DDoS-атак мережевого (L3/L4) і прикладного (L7) рівнів до того, як вони досягнуть сервера;
+    \item міжмережевий екран вебзастосунків (WAF) з керованими наборами правил проти типових атак — SQL-ін'єкцій, XSS, обходу шляхів;
+    \item перевірку ботів і JavaScript-виклики для підозрілих клієнтів;
+    \item термінацію TLS з актуальними сертифікатами та примусовим HTTPS.
+\end{itemize}
+
+Оскільки автоматизовані перевірки Cloudflare блокують і запити з GitHub Actions, для
+smoke-тестів налаштовано правило WAF типу \textit{Skip}, що пропускає лише запити із секретним
+заголовком \texttt{X-Smoke-Token}. Конвеєр розгортання розпізнає сторінку перевірки
+Cloudflare (статуси 403, 429, 503 із заголовком \texttt{Server: cloudflare}) і повідомляє
+зрозумілу причину збою замість загальної помилки.
+
+\textbf{Рівень застосунку.} За Cloudflare і зворотним проксі Traefik застосунок відновлює
+справжню адресу клієнта із заголовків \texttt{X-Forwarded-For} і \texttt{X-Forwarded-Proto},
+що потрібно для журналювання та обмеження частоти запитів. Ендпоінти AI-коуча мають
+власні ліміти частоти, автентифікація побудована на JWT із токеном оновлення в cookie,
+увімкнено HSTS і перенаправлення на HTTPS, а політика CORS дозволяє запити лише з
+налаштованого переліку доменів.
+Ключі IoT-пристроїв зберігаються лише у вигляді хешів.
+
+\textbf{Рівень інфраструктури.} Адміністративний доступ до сервера можливий лише через
+приватну мережу Tailscale з короткоживучими SSH-сертифікатами step-ca, тож постійних
+SSH-ключів на сервері й у CI немає, а секрети передаються лише через змінні середовища.
+
+\customSubSection[sec:test_obs]{Спостережуваність системи}{1em}
+
+Для моніторингу використано OpenTelemetry \citecustom{25}: застосунок експортує за протоколом OTLP метрики
+(ASP.NET Core, HttpClient, середовище виконання .NET, Npgsql), структуровані журнали та
+розподілені трасування. Кожна команда й запит Mediator обгортається власним спаном, тож у
+трасуванні видно повний шлях запиту — від HTTP-ендпоінта через обробник до SQL-запитів і
+викликів мовної моделі. Метрики зберігаються в Prometheus, журнали — в Loki, трасування — в
+Tempo; усе це переглядається в Grafana (\textbf{рис.~\ref{fig:grafana1}},
+\textbf{рис.~\ref{fig:grafana2}}).
+
+\setfigure[fig:grafana1]{0.9\textwidth}{assets/screens/grafana-overview}{Панель Grafana з оглядом стану API}
+
+\setfigure[fig:grafana2]{0.9\textwidth}{assets/screens/grafana-runtime}{Панель Grafana з метриками середовища виконання .NET}
+
+Для AI-підсистеми додатково збираються кількість токенів, тривалість відповідей і частота
+помилок провайдера, а ендпоінти коуча захищено обмеженням частоти запитів, щоб контролювати
+вартість експлуатації. Стан готовності, що враховує доступність провайдера ембеддингів,
+повертає статус «degraded», а не «down»: без нього система продовжує працювати з текстовим
+пошуком.
+
+Отже, якість системи забезпечується на кількох рівнях: модульні тести перевіряють доменну
+логіку, архітектурні тести — межі модулів, контрольні сценарії — поведінку AI-підсистеми, а
+автоматизований конвеєр із smoke-тестами та моніторинг гарантують, що в робоче середовище
+потрапляє лише перевірений код і проблеми швидко виявляються.

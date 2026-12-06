@@ -1,0 +1,7 @@
+flowchart LR
+    pub["Модуль-видавець"] -->|"routing key =<br/>назва події"| ex{{"Exchange<br/>dailu.integration<br/>(topic)"}}
+    ex --> q["Черга модуля<br/>(quorum)"]
+    q -->|"успіх → ack"| c["Обробник модуля"]
+    q -->|"помилка → reject"| r["Черга .retry<br/>TTL 10 c"]
+    r -->|"TTL минув"| q
+    q -->|"вичерпано спроби"| d["Черга .dlq<br/>(ручний розбір)"]

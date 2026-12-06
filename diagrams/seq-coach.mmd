@@ -1,0 +1,33 @@
+sequenceDiagram
+    autonumber
+    actor U as Користувач
+    participant FE as Angular (сторінка Coach)
+    participant EP as AiCoach.Api
+    participant CS as CoachChatService
+    participant LLM as LLM-провайдер
+    participant T as CoachTools
+    participant M as Habit / HabitEntry / Search
+
+    U->>FE: «Яка звичка зривається найчастіше?»
+    FE->>EP: POST /ai-coach/conversations/{id}/messages
+    EP->>EP: PrepareCoachTurnCommand (валідація, власник, збереження)
+    EP-->>FE: 200, text/event-stream
+    EP->>CS: StreamReplyAsync
+    CS->>LLM: системний промпт + історія + опис інструментів
+    LLM-->>CS: виклик get_habits
+    CS-->>FE: event: tool
+    CS->>T: GetHabitsAsync()
+    T->>M: DataTransfer-контракти (тільки поточний користувач)
+    M-->>T: дані
+    T-->>CS: результат інструмента
+    CS->>LLM: результат як повідомлення
+    LLM-->>CS: get_habit_stats(from, to)
+    CS->>T: GetHabitStatsAsync
+    T-->>CS: агрегована статистика
+    CS->>LLM: результат
+    loop потокова відповідь
+        LLM-->>CS: фрагмент тексту
+        CS-->>FE: event: delta
+    end
+    CS->>CS: збереження відповіді асистента
+    CS-->>FE: event: done

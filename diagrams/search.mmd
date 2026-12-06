@@ -1,0 +1,20 @@
+flowchart TB
+    q["Запит користувача<br/>GET /search?q=..."] --> svc["SearchService"]
+    svc --> t["Текстова гілка<br/>ILIKE + word_similarity<br/>(pg_trgm)"]
+    svc --> len{"довжина ≥ 3?"}
+    len -->|"так"| emb["Ембеддинг запиту<br/>nomic-embed-text"]
+    len -->|"ні"| skip["семантика пропускається"]
+    emb --> s["Семантична гілка<br/>косинусна відстань<br/>(pgvector)"]
+    t --> rrf["Злиття RRF<br/>score = Σ 1/(60 + rank)"]
+    s --> rrf
+    rrf --> res["Топ-N результатів<br/>звички, теги, нотатки"]
+
+    subgraph idx["Індексація (обробники інтеграційних подій)"]
+        direction LR
+        e1["HabitNameDescriptionChanged"] --> w["SearchIndexService"]
+        e2["TagNameChanged"] --> w
+        e3["HabitEntryNoteChanged"] --> w
+        w --> tbl[("search.search_index_entries<br/>text + vector(768)")]
+    end
+    t -.-> tbl
+    s -.-> tbl

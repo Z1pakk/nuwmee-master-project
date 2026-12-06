@@ -5,34 +5,38 @@ flowchart TB
         esp["IoT-пристрій «Dailu Button»<br/>(ESP32, Wi-Fi)"]
     end
 
-    subgraph api["Dailu.Api (модульний моноліт)"]
+    subgraph api["Dailu.Api — модульний моноліт"]
         direction TB
         identity["Identity"]
         habit["Habit"]
-        tag["Tag"]
-        ai["AI"]
-        huser["HabitUser"]
         entry["HabitEntry"]
-        shared["SharedKernel"]
+        tag["Tag"]
+        huser["HabitUser<br/>(GitHub, Strava,<br/>Google Health, Device)"]
+        search["Search"]
+        coach["AiCoach"]
+        shared["SharedKernel /<br/>SharedInfrastructure"]
 
         identity ~~~ habit
-        habit ~~~ tag
-        tag ~~~ ai
-        huser ~~~ entry
-        entry ~~~ shared
-        huser -. "подія" .-> entry
-        habit -. "теги / інсайти" .-> ai
+        habit ~~~ entry
+        tag ~~~ huser
+        search ~~~ coach
+        coach ~~~ shared
     end
 
-    subgraph deps["Зовнішні залежності"]
+    subgraph deps["Інфраструктура та зовнішні залежності"]
         direction LR
-        db[("PostgreSQL")]
-        ext["Зовнішні сервіси<br/>(GitHub, Strava)"]
-        llm["Зовнішній AI-провайдер<br/>(LLM)"]
+        db[("PostgreSQL<br/>+ pgvector, pg_trgm")]
+        mq[["RabbitMQ"]]
+        ext["GitHub, Strava,<br/>Google Health API"]
+        llm["Ollama / OpenAI-сумісний<br/>LLM-провайдер"]
+        otel["OpenTelemetry →<br/>Prometheus, Loki, Tempo"]
     end
 
-    client -->|"REST / HTTP"| api
+    client -->|"REST, SSE"| api
     esp -->|"HTTPS, ключ пристрою"| api
     api -->|"EF Core"| db
-    api -->|"опитування"| ext
-    ai -->|"API"| llm
+    api <-->|"інтеграційні події"| mq
+    huser -->|"OAuth 2.0, опитування"| ext
+    search -->|"ембеддинги"| llm
+    coach -->|"чат + виклик інструментів"| llm
+    api -.->|"OTLP"| otel

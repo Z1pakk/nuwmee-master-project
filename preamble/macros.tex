@@ -64,6 +64,69 @@
     \end{titlepage}
 }
 
+% Титульна сторінка кваліфікаційної роботи магістра
+% #1 - Міністерство
+% #2 - Університет
+% #3 - Інститут
+% #4 - Кафедра
+% #5 - Тема
+% #6 - Курс, група
+% #7 - Спеціальність
+% #8 - Студент (ПІБ)
+% #9 - Керівник
+\newcommand{\makemastertitlepage}[9]{%
+    \begin{titlepage}
+    \thispagestyle{empty}
+    \begin{center}
+    \MakeUppercase{\textbf{#1}}\\[0.5em] \textbf{#2}\\[0.5em] #3\\[0.5em] #4\\[2em]
+    \textbf{КВАЛІФІКАЦІЙНА РОБОТА}\\[0em] на здобуття освітнього ступеня «магістр»\\[1em]
+    на тему:\\[0em] \textbf{«#5»}
+    \end{center}
+    \vfill\noindent\hfill
+    \begin{tabular}{l}
+        Виконав: студент #6 \\
+        спеціальності #7 \\
+        #8 \\[1em]
+        Керівник: \\ \parbox[t]{8.5cm}{\raggedright #9\strut} \\[1em]
+        Науковий керівник: \\ \parbox[t]{8.5cm}{\raggedright \scientificadvisor\strut} \\[1em]
+        Рецензент: \\ \makebox[8.5cm]{\hrulefill}
+    \end{tabular}
+    \vspace{1em}\begin{center} Рівне – 2026 \end{center}
+    \end{titlepage}
+}
+
+% Науковий керівник (задається в main.tex перед титульною сторінкою)
+\newcommand{\scientificadvisor}{}
+
+% Лічильники для реферату (загальна кількість рисунків, таблиць, джерел, додатків)
+\newtotcounter{totfigures}
+\newtotcounter{tottables}
+\newtotcounter{totreferences}
+\newtotcounter{totappendices}
+\AddToHook{env/xltabular/begin}{\stepcounter{tottables}}
+
+% Додаток: #1 - літера, #2 - назва
+\newcommand{\appendixsection}[2]{%
+    \clearpage\phantomsection
+    \stepcounter{totappendices}
+    \addcontentsline{toc}{section}{ДОДАТОК #1. \MakeUppercase{#2}}
+    \section*{ДОДАТОК #1}
+    \begin{center}\textbf{#2}\end{center}
+}
+
+% Лістинги
+\renewcommand{\lstlistingname}{Лістинг}
+\captionsetup[lstlisting]{
+    labelsep=period,
+    justification=raggedright,
+    singlelinecheck=false,
+    font=it,
+}
+\AtBeginDocument{%
+    \counterwithin{lstlisting}{section}%
+    \renewcommand{\thelstlisting}{\arabic{section}.\arabic{lstlisting}}%
+}
+
 % Оформлення рисунків
 \DeclareCaptionLabelFormat{myformat}{\textbf{#1 #2.}}
 
@@ -96,6 +159,7 @@
 \newcommand{\setfigure}[4][]{
     \begin{center}
     \nopagebreak
+    \stepcounter{totfigures}
     \includegraphics[width=#2]{#3}
     \captionof{figure}{#4}
     \label{#1}
@@ -146,12 +210,12 @@
 % #3 - Видавництво / Конференція / Місто
 % #4 - Рік, сторінки, DOI
 \newcommand{\bibitemieee}[4]{%
-    \item #1, ``#2,'' \textit{#3}, #4.
+    \stepcounter{totreferences}\item #1, ``#2,'' \textit{#3}, #4.
 }
 
 % Електронний ресурс (IEEE Style)
 \newcommand{\bibitemweb}[3]{%
-    \item #1. [Online]. Available: \url{#2}. [Accessed: #3].
+    \stepcounter{totreferences}\item #1. [Online]. Available: \url{#2}. [Accessed: #3].
 }
 
 % коротке посилання в тексті

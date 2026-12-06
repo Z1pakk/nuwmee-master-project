@@ -1,0 +1,21 @@
+sequenceDiagram
+    autonumber
+    participant W as StravaActivityWorker
+    participant S as StravaActivityService
+    participant API as Strava API
+    participant B as Шина подій
+    participant H as Habit (обробник)
+    participant E as HabitEntry (обробник)
+    participant DB as PostgreSQL
+
+    W->>S: PollStravaActivityCommand (кожні 5 хв)
+    S->>API: GET /athlete/activities?after=lastSynced
+    API-->>S: список активностей
+    S->>B: IntegrationActivitiesDetectedIntegrationEvent
+    B->>H: доставка події
+    H->>DB: звички з AutomationSource = Strava
+    H->>H: застосування фільтрів (тип активності)
+    H->>B: HabitAutomationEntriesDetectedIntegrationEvent
+    B->>E: доставка події
+    E->>DB: пошук наявних записів за (HabitId, ExternalId)
+    E->>DB: вставка нових / оновлення змінених записів

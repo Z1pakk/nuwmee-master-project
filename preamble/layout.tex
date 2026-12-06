@@ -13,12 +13,16 @@
 \renewcommand{\headrulewidth}{0pt}
 
 \lstdefinestyle{nocodeframe}{
-    basicstyle=\ttfamily\small,
+    basicstyle=\ttfamily\footnotesize,
+    columns=fullflexible,
+    keepspaces=true,
+    breakatwhitespace=false,
+    extendedchars=true,
     keywordstyle=\color{blue},
     commentstyle=\color{green!60!black},
     stringstyle=\color{red},
     numbers=left,
-    numberstyle=\small\color{gray},
+    numberstyle=\scriptsize\color{gray},
     stepnumber=1,
     numbersep=7pt,
     showstringspaces=false,
@@ -31,6 +35,22 @@
     language=Java,
     morekeywords={any, boolean, number, string, interface, type, let, const, function, export, import, from},
     sensitive=true,
+}
+
+\lstdefinelanguage{CSharp}{
+    language=[Sharp]C,
+    morekeywords={var, async, await, record, sealed, required, init, get, set, yield, when, nameof, is, not, and, or, with, file, partial, global},
+    sensitive=true,
+    morestring=[b]",
+    morestring=[b]',
+}
+
+\lstdefinelanguage{YAML}{
+    keywords={true, false, null},
+    sensitive=false,
+    comment=[l]{\#},
+    morestring=[b]',
+    morestring=[b]",
 }
 
 \lstdefinelanguage{ArduinoCpp}{

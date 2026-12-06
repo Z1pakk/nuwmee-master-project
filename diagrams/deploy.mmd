@@ -1,0 +1,25 @@
+flowchart LR
+    dev["Розробник"] -->|"pull request"| gh["GitHub"]
+    gh --> ci["GitHub Actions<br/>Build & Test"]
+    gh -->|"merge у main"| cd["GitHub Actions<br/>Deploy"]
+    cd -->|"docker push"| ghcr[("GHCR<br/>образи api, client,<br/>migrations-runner")]
+    cd -->|"Tailscale + SSH-сертифікат<br/>step-ca"| mig["Застосування<br/>міграцій БД"]
+    cd -->|"webhook"| dok["Dokploy"]
+
+    users(("Користувачі,<br/>IoT-пристрої")) -->|"HTTPS"| cf["Cloudflare<br/>DNS, TLS, захист від DDoS,<br/>WAF, перевірка ботів"]
+    cf -->|"HTTPS"| traefik
+
+    subgraph srv["Сервер Hetzner"]
+        direction TB
+        traefik["Traefik<br/>(зворотний проксі)"] --> api["Dailu.Api"]
+        traefik --> web["Dailu.ClientApp<br/>(nginx)"]
+        dok --> api
+        dok --> web
+        api --> pg[("PostgreSQL")]
+        api --> mq[["RabbitMQ"]]
+        api --> oll["Ollama"]
+        api -.-> obs["Grafana, Prometheus,<br/>Loki, Tempo"]
+    end
+    mig --> pg
+    cd --> smoke["Smoke-тести<br/>/health, /ready<br/>(WAF Skip за X-Smoke-Token)"]
+    smoke --> cf

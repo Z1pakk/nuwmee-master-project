@@ -1,0 +1,21 @@
+flowchart TB
+    api["Module.Api<br/>ендпоінти Minimal API"]
+    app["Module.Application<br/>команди, запити, обробники подій"]
+    dom["Module.Domain<br/>агрегати, сутності, об'єкти-значення"]
+    infra["Module.Infrastructure<br/>DbContext, конфігурації EF, міграції"]
+    dt["Module.DataTransfer<br/>публічний контракт модуля"]
+    integ["Module.Integrations<br/>адаптери до контрактів інших модулів"]
+    sk["SharedKernel<br/>Aggregate, Result, CQRS, IIntegrationEvent"]
+    ev["Dailu.Events<br/>інтеграційні події"]
+    other["DataTransfer іншого модуля"]
+
+    api --> app
+    app --> dom
+    infra --> app
+    infra --> dom
+    dt --> app
+    integ --> app
+    integ --> other
+    dom --> sk
+    app --> ev
+    ev --> sk

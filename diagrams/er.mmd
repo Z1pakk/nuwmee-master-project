@@ -1,0 +1,97 @@
+erDiagram
+    IDENTITY_USER ||--|| HABIT_USER : "профіль"
+    HABIT_USER ||--o{ INTEGRATION_CONFIG : "має"
+    INTEGRATION_CONFIG ||--o{ INTEGRATION_SYNC_LOG : "журнал"
+    HABIT_USER ||--o{ DEVICE : "прив'язує"
+    IDENTITY_USER ||--o{ HABIT : "створює"
+    HABIT ||--o{ HABIT_TAG : ""
+    TAG ||--o{ HABIT_TAG : ""
+    HABIT ||--o{ HABIT_ENTRY : "записи"
+    IDENTITY_USER ||--o{ SEARCH_INDEX_ENTRY : "індекс"
+    IDENTITY_USER ||--o{ CONVERSATION : "розмови"
+    CONVERSATION ||--o{ CONVERSATION_MESSAGE : "повідомлення"
+
+    IDENTITY_USER {
+        uuid id PK
+        string email
+        string user_name
+        string password_hash
+    }
+    HABIT_USER {
+        uuid id PK
+        uuid identity_user_id FK
+    }
+    INTEGRATION_CONFIG {
+        uuid id PK
+        uuid habit_user_id FK
+        int provider
+        jsonb config
+        timestamp last_synced_at_utc
+    }
+    INTEGRATION_SYNC_LOG {
+        uuid id PK
+        uuid integration_config_id FK
+        int status
+        int activities_count
+        string error_message
+    }
+    DEVICE {
+        uuid id PK
+        uuid habit_user_id FK
+        uuid habit_id
+        string name
+        string key_hash
+        timestamp last_seen_at_utc
+    }
+    HABIT {
+        uuid id PK
+        uuid user_id
+        string name
+        int type
+        jsonb frequency
+        jsonb timing
+        jsonb target
+        int status
+        int automation_source
+        jsonb automation_filter
+    }
+    TAG {
+        uuid id PK
+        uuid user_id
+        string name
+    }
+    HABIT_TAG {
+        uuid habit_id FK
+        uuid tag_id FK
+    }
+    HABIT_ENTRY {
+        uuid id PK
+        uuid habit_id
+        int value
+        string notes
+        int source
+        string external_id
+        timestamp completed_at_utc
+    }
+    SEARCH_INDEX_ENTRY {
+        uuid id PK
+        uuid user_id
+        int entity_type
+        uuid entity_id
+        string text
+        vector embedding
+        string embedding_model
+    }
+    CONVERSATION {
+        uuid id PK
+        uuid user_id
+        string title
+        timestamp last_message_at_utc
+    }
+    CONVERSATION_MESSAGE {
+        uuid id PK
+        uuid conversation_id FK
+        int role
+        string content
+        bool is_partial
+    }

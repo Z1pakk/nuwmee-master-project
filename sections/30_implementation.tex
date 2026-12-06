@@ -1,0 +1,656 @@
+\customSection[sec:impl]{Програмна реалізація системи}{0em}
+
+У розділі описано реалізацію спроєктованих рішень: структуру рішення, доменний рівень і
+сценарії застосування, інтеграції із зовнішніми сервісами, обмін повідомленнями, гібридний
+пошук, AI-коуча, IoT-пристрій і клієнтський застосунок. Наведені фрагменти коду скорочено:
+прибрано директиви \texttt{using}, частину перевірок і журналювання.
+
+\customSubSection[sec:impl_structure]{Структура програмного рішення}{0em}
+
+Рішення організовано у файлі \texttt{Dailu.slnx} і містить понад 50 проєктів. Серверна частина
+налічує близько 18 тис. рядків коду мовою C\# (без міграцій), клієнтська — близько 17 тис.
+рядків TypeScript і HTML. Верхній рівень структури наведено в лістингу~\ref{lst:tree}.
+
+\begin{lstlisting}[style=nocodeframe, numbers=none, caption={Структура каталогів рішення}, label={lst:tree}]
+src/
+  shared/      SharedKernel, SharedInfrastructure, Dailu.Events
+  modules/     habit, habit-entry, habit-user, tag, identity, search, ai-coach
+               (each: Domain, Application, Infrastructure, Api,
+                DataTransfer, Integrations, *.Tests)
+  api/         Dailu.Api - composition root
+  aspire/      Dailu.AppHost - local orchestration (.NET Aspire)
+  frontend/    Dailu.ClientApp - Angular SPA
+  firmware/    dailu-button - ESP32 firmware (C, ESP-IDF)
+  tests/       Dailu.ArchitectureTests
+\end{lstlisting}
+
+Модулі підключаються в \texttt{Dailu.Api} однотипними методами розширення
+(\texttt{AddHabitModule()}, \texttt{AddSearchModule()} тощо), а локальне середовище з PostgreSQL,
+RabbitMQ і застосунком піднімається однією командою через .NET Aspire.
+
+\customSubSection[sec:impl_domain]{Реалізація доменного рівня}{1em}
+
+Агрегати реалізовано як багату доменну модель: усі властивості приватні, а змінити стан можна
+лише через методи, що перевіряють інваріанти й повертають \texttt{Result} замість винятків.
+Для збереження агрегат перетворюється на сутність EF Core методом \texttt{ToEntity()}, а після
+завантаження відновлюється методом \texttt{ToAggregate()}. Фрагмент агрегату звички з
+перевіркою, чи заплановано звичку на певний день, і фабричним методом створення наведено в
+лістингу~\ref{lst:aggregate}.
+
+\begin{lstlisting}[style=nocodeframe, language=CSharp, caption={Фрагмент агрегату HabitAggregate}, label={lst:aggregate}]
+public sealed class HabitAggregate : Aggregate
+{
+    private Id<HabitAggregate> Id { get; set; }
+    private Guid UserId { get; set; }
+    private string Name { get; set; } = string.Empty;
+    private Frequency Frequency { get; set; } = null!;
+    private Target Target { get; set; } = null!;
+    private HabitStatus Status { get; set; }
+    private bool IsArchived { get; set; }
+    private DateOnly? EndDate { get; set; }
+    private AutomationSource? AutomationSource { get; set; }
+    // ...
+
+    private HabitAggregate() { }
+
+    public bool IsScheduledOn(DateOnly day) =>
+        day >= DateOnly.FromDateTime(CreatedAtUtc)
+        && (EndDate is null || day <= EndDate)
+        && Status != HabitStatus.Completed
+        && !IsArchived
+        && Frequency.Matches(day);
+
+    public static Result<HabitAggregate> Create(HabitAggregateCreateRequest request)
+    {
+        var tagIdList = request.TagIds.ToList();
+        if (tagIdList.Count > 20)
+        {
+            return Result<HabitAggregate>.BadRequest("A habit cannot have more than 20 tags.");
+        }
+
+        var missingTagIds = tagIdList
+            .Where(tagId => !request.ExistingTagIds.Contains(tagId))
+            .ToList();
+        if (missingTagIds.Count > 0)
+        {
+            return Result<HabitAggregate>.NotFound(
+                $"Tags not found: {string.Join(", ", missingTagIds)}");
+        }
+        // creation of Frequency, Timing, Target value objects ...
+    }
+}
+\end{lstlisting}
+
+Розклад звички реалізовано об'єктом-значенням \texttt{Frequency}, що підтримує щоденний режим,
+вибрані дні тижня (бітова маска \texttt{WeekDays}), дні місяця та режим «$N$ разів на період».
+Метод \texttt{Matches(day)} використовується і для відображення звичок на головній сторінці, і
+для підрахунку серій.
+
+\customSubSection[sec:impl_cqrs]{Реалізація сценаріїв застосування}{1em}
+
+Кожен сценарій — це окремий «вертикальний зріз»: команда або запит, валідатор і обробник в
+одній папці. Обробник команди створення звички (лістинг~\ref{lst:create}) отримує наявні теги
+через контракт модуля Tag, створює агрегат і зберігає його. Ідентифікатор користувача береться з
+\texttt{ICurrentUserService}, а не з тіла запиту.
+
+\begin{lstlisting}[style=nocodeframe, language=CSharp, caption={Обробник команди CreateHabitCommand}, label={lst:create}]
+public sealed class CreateHabitCommandHandler(
+    IHabitDbContext dbContext,
+    ICurrentUserService currentUserService,
+    ITagService tagService
+) : ICommandHandler<CreateHabitCommand, Result<CreateHabitCommandResponse>>
+{
+    public async ValueTask<Result<CreateHabitCommandResponse>> Handle(
+        CreateHabitCommand request, CancellationToken cancellationToken)
+    {
+        var requestedTagIds = request.TagIds.ToHashSet();
+        var tags = await tagService.GetByIdsAsync(requestedTagIds, cancellationToken);
+        var existingTagIds = tags.Keys.Select(k => k.ToId()).ToHashSet();
+
+        var habitResult = HabitAggregate.Create(new HabitAggregateCreateRequest(
+            Id<HabitAggregate>.NewId(),
+            currentUserService.UserId,
+            request.Name,
+            request.Description,
+            request.Type,
+            /* frequency, timing, target, milestone ... */
+            requestedTagIds.Select(id => new Id(id.Value)).ToHashSet(),
+            existingTagIds,
+            LastCompletedAtUtc: null,
+            request.AutomationSource,
+            request.AutomationFilter?.ToDomain()));
+
+        if (habitResult.IsFailure)
+        {
+            return habitResult.ToTargetResult<CreateHabitCommandResponse>();
+        }
+
+        var entity = habitResult.Value.ToEntity();
+        dbContext.Habits.Add(entity);
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return Result<CreateHabitCommandResponse>.Success(
+            new CreateHabitCommandResponse(new Id<HabitResponseModel>(entity.Id.Value)));
+    }
+}
+\end{lstlisting}
+
+Результат \texttt{Result} перетворюється на HTTP-відповідь єдиним методом розширення, а помилки
+повертаються у форматі \textit{Problem Details} (RFC~9457), тому клієнт обробляє їх однаково
+для всіх ендпоінтів. Документацію API згенеровано за стандартом OpenAPI й доступно через
+інтерфейс Scalar.
+
+\customSubSection[sec:impl_integrations]{Інтеграція із зовнішніми сервісами}{1em}
+
+Під'єднання сервісу відбувається за протоколом OAuth 2.0: користувач переходить на сторінку
+авторизації провайдера, а обробник зворотного виклику обмінює код на токени й зберігає їх у
+конфігурації інтеграції. Токени шифруються засобами ASP.NET Core Data Protection. Збір
+активності Strava виконує фонова служба, яка кожні 5~хвилин надсилає команду опитування
+(лістинг~\ref{lst:worker}).
+
+\begin{lstlisting}[style=nocodeframe, language=CSharp, caption={Фонова служба опитування Strava}, label={lst:worker}]
+public sealed class StravaActivityWorker(
+    IServiceScopeFactory scopeFactory,
+    ILogger<StravaActivityWorker> logger
+) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(5));
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                using var scope = scopeFactory.CreateScope();
+                var sender = scope.ServiceProvider.GetRequiredService<ISender>();
+                await sender.Send(new PollStravaActivityCommand(), stoppingToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogError(ex, "Strava activity polling failed");
+            }
+
+            await timer.WaitForNextTickAsync(stoppingToken);
+        }
+    }
+}
+\end{lstlisting}
+
+Служба \texttt{StravaActivityService} отримує нові активності з моменту останньої синхронізації,
+за потреби оновлює токен доступу і перетворює активності на уніфіковані елементи
+\texttt{IntegrationActivityItem} (лістинг~\ref{lst:strava}). Результат кожної синхронізації
+записується в журнал \texttt{integration\_sync\_logs}, який користувач бачить на сторінці
+інтеграцій.
+
+\begin{lstlisting}[style=nocodeframe, language=CSharp, caption={Перетворення активностей Strava на інтеграційну подію}, label={lst:strava}]
+var activities = apiResult.Value.Activities
+    .Select(a => new IntegrationActivityItem(
+        ExternalId: a.Id.ToString(CultureInfo.InvariantCulture),
+        OccurredAtUtc: a.StartDateUtc,
+        Notes: BuildNotes(a.Type, a.Name, a.Distance, a.Description),
+        Value: CalculateValue(a.Distance),
+        Source: new IntegrationActivitySourceDetails(a.Type)))
+    .ToList();
+
+if (activities.Count > 0)
+{
+    await eventDispatcher.SendAsync(
+        new IntegrationActivitiesDetectedIntegrationEvent(
+            identityUserId, IntegrationActivitySource.Strava, activities),
+        cancellationToken);
+}
+\end{lstlisting}
+
+У модулі звичок обробник події відбирає звички користувача з відповідним джерелом
+автоматизації й застосовує фільтр. Для Strava фільтр задає перелік типів активностей (біг,
+велосипед, плавання тощо); якщо фільтр не задано, звичку виконує будь-яка активність
+(лістинг~\ref{lst:match}).
+
+\begin{lstlisting}[style=nocodeframe, language=CSharp, caption={Зіставлення активності з фільтром звички}, label={lst:match}]
+private static bool Matches(
+    StravaAutomationFilter? filter,
+    IntegrationActivitySourceDetails? source)
+{
+    if (filter is null)
+    {
+        return true;
+    }
+
+    return source is not null
+        && Enum.TryParse<StravaActivityType>(source.Type, out var activityType)
+        && (filter.ActivityTypes.Length == 0
+            || filter.ActivityTypes.Contains(activityType));
+}
+\end{lstlisting}
+
+Модуль записів отримує подію з переліком знайдених збігів і забезпечує ідемпотентність: наявні
+записи шукаються за парою (\texttt{HabitId}, \texttt{ExternalId}). Нові записи створюються з
+джерелом \texttt{Automation}, а наявні оновлюються лише тоді, коли джерело дозволяє оновлення
+(наприклад, кількість кроків Google Health протягом дня зростає).
+
+\customSubSection[sec:impl_messaging]{Асинхронний обмін повідомленнями}{1em}
+
+Шину подій реалізовано на клієнті RabbitMQ.Client. Під час запуску кожен споживач оголошує свою
+топологію: основну чергу, чергу повторних спроб і чергу «мертвих» повідомлень
+(лістинг~\ref{lst:rabbit}). Повідомлення, відхилене обробником, через механізм
+\textit{dead-lettering} потрапляє в чергу \texttt{.retry}, а після закінчення TTL автоматично
+повертається в основну чергу. Кількість спроб визначається за заголовком \texttt{x-death}.
+
+\begin{lstlisting}[style=nocodeframe, language=CSharp, caption={Оголошення черг споживача з повторними спробами}, label={lst:rabbit}]
+await channel.QueueDeclareAsync(subscription.Queue, durable: true,
+    exclusive: false, autoDelete: false,
+    arguments: new Dictionary<string, object?>
+    {
+        ["x-queue-type"] = "quorum",
+        ["x-dead-letter-exchange"] = "",
+        ["x-dead-letter-routing-key"] = retryQueueName,
+    }, cancellationToken: ct);
+
+await channel.QueueDeclareAsync(retryQueueName, durable: true,
+    exclusive: false, autoDelete: false,
+    arguments: new Dictionary<string, object?>
+    {
+        ["x-queue-type"] = "quorum",
+        ["x-message-ttl"] = RetryDelayMs,              // 10 s
+        ["x-dead-letter-exchange"] = "",
+        ["x-dead-letter-routing-key"] = subscription.Queue,
+    }, cancellationToken: ct);
+
+foreach (var eventType in subscription.EventTypes)
+{
+    await channel.QueueBindAsync(subscription.Queue, Exchange,
+        routingKey: IntegrationEventTypes.GetEventNameOf(eventType),
+        cancellationToken: ct);
+}
+\end{lstlisting}
+
+\customSubSection[sec:impl_search]{Реалізація гібридного пошуку}{1em}
+
+Сервіс пошуку виконує обидві гібридні гілки й зливає результати методом RRF
+(лістинг~\ref{lst:search}). Збій провайдера ембеддингів перехоплюється лише навколо виклику
+моделі: пошук продовжує працювати з текстовими збігами, а помилка бази даних, навпаки, не
+приховується.
+
+\begin{lstlisting}[style=nocodeframe, language=CSharp, caption={Семантична гілка та злиття результатів у SearchService}, label={lst:search}]
+private const double MinSimilarity = 0.35;
+private const int MinSemanticQueryLength = 3;
+private const int RrfK = 60;
+
+private async Task<IReadOnlyList<SearchCandidate>> SemanticLegAsync(
+    SearchScope scope, string query, CancellationToken ct)
+{
+    if (query.Length < MinSemanticQueryLength)
+    {
+        return [];
+    }
+
+    ReadOnlyMemory<float> queryVector;
+    try
+    {
+        queryVector = await embedder.GenerateVectorAsync(
+            formatter.ForQuery(query), cancellationToken: ct);
+    }
+    catch (Exception ex) when (ex is not OperationCanceledException)
+    {
+        logger.LogWarning(ex, "Query embedding failed; returning text matches only");
+        return [];
+    }
+
+    var rows = await repository.SemanticSearchAsync(
+        scope, queryVector, modelOptions.EmbeddingModel, PerLegLimit, ct);
+    return rows.Where(r => 1 - r.Distance >= MinSimilarity).Select(r => r.Row).ToList();
+}
+
+private static IEnumerable<(SearchCandidate Row, SearchMatch Match, double Score)> Fuse(
+    IReadOnlyList<SearchCandidate> textHits,
+    IReadOnlyList<SearchCandidate> semanticHits) =>
+    textHits.Select((row, rank) => (row, match: SearchMatch.Text, rank))
+        .Concat(semanticHits.Select((row, rank) => (row, match: SearchMatch.Semantic, rank)))
+        .GroupBy(x => (x.row.EntityType, x.row.EntityId))
+        .Select(g => (
+            Row: g.First().row,
+            Match: g.Aggregate((SearchMatch)0, (m, x) => m | x.match),
+            Score: g.Sum(x => 1.0 / (RrfK + x.rank + 1))))
+        .OrderByDescending(x => x.Score);
+\end{lstlisting}
+
+Запити до бази даних сформовано засобами EF Core: функції \texttt{EF.Functions.ILike} і
+\texttt{TrigramsWordSimilarity} транслюються в оператори \texttt{pg\_trgm}, а метод
+\texttt{CosineDistance} — в оператор \texttt{<=>} розширення pgvector (лістинг~\ref{lst:repo}).
+Усі запити починаються з методу \texttt{Scoped}, що додає фільтр за користувачем.
+
+\begin{lstlisting}[style=nocodeframe, language=CSharp, caption={Векторний запит до індексу пошуку}, label={lst:repo}]
+var rows = await Scoped(scope)
+    .Where(x => x.EmbeddingModel == embeddingModel)
+    .Select(x => new
+    {
+        Row = new SearchCandidate(x.EntityType, x.EntityId,
+            x.HabitId, x.OccurredAtUtc, x.Text),
+        Distance = x.Embedding.CosineDistance(vector),
+    })
+    .OrderBy(x => x.Distance)
+    .Take(limit)
+    .ToListAsync(ct);
+
+private IQueryable<SearchIndexEntryEntity> Scoped(SearchScope s) =>
+    db.SearchIndexEntries.AsNoTracking()
+      .Where(x => x.UserId == s.UserId
+          && (s.Types == null || s.Types.Contains(x.EntityType)));
+\end{lstlisting}
+
+\customSubSection[sec:impl_coach]{Реалізація AI-коуча}{1em}
+
+Модуль \textit{AiCoach} реалізовано за тією самою шаровою структурою. Клієнт мовної моделі
+реєструється в контейнері залежностей із проміжним шаром \texttt{UseFunctionInvocation()}, який
+автоматично виконує цикл «модель запросила інструмент — виклик методу — повернення результату
+моделі» з обмеженням у 6 ітерацій на запит. Інструменти оголошено в класі \texttt{CoachTools}
+(лістинг~\ref{lst:tools}); опис кожного інструмента — це фактично контракт для моделі, тому в
+ньому зазначено, \textit{коли} його слід викликати.
+
+\begin{lstlisting}[style=nocodeframe, language=CSharp, caption={Оголошення інструментів AI-коуча}, label={lst:tools}]
+public sealed class CoachTools(
+    IHabitLookupService habits,
+    IHabitEntryLookupService entries,
+    INoteSearchService notes,
+    TimeProvider time)
+{
+    private const int MaxRangeDays = 366;
+
+    public IList<AITool> All() =>
+    [
+        AIFunctionFactory.Create(GetHabitsAsync, "get_habits",
+            "Lists the user's habits with id, name, type, target and frequency. " +
+            "Call this first to find habit ids."),
+        AIFunctionFactory.Create(GetHabitStatsAsync, "get_habit_stats",
+            "Aggregated stats for a date range. Use for questions about " +
+            "consistency, progress or trends."),
+        AIFunctionFactory.Create(GetEntriesAsync, "get_entries",
+            "Individual entries (date, value, notes) in a date range, max 50."),
+        AIFunctionFactory.Create(SearchNotesAsync, "search_notes",
+            "Semantic search over the user's entry notes. Use for feelings, " +
+            "reasons, obstacles or anything described in words."),
+    ];
+
+    private async Task<object> GetHabitStatsAsync(
+        [Description("Start date, inclusive, yyyy-MM-dd")] string fromDate,
+        [Description("End date, inclusive, yyyy-MM-dd")] string toDate,
+        [Description("Optional habit id from get_habits")] string? habitId,
+        CancellationToken ct)
+    {
+        if (!TryRange(fromDate, toDate, out var from, out var to, out var error))
+        {
+            return new { error };   // errors are data: the model can self-correct
+        }
+        if (!TryHabitId(habitId, out var id, out error))
+        {
+            return new { error };
+        }
+        return await entries.GetStatsAsync(from, to, id, ct);
+    }
+}
+\end{lstlisting}
+
+Помилки інструментів повертаються як дані, а не винятки: так модель бачить конкретну причину
+(«fromDate must be yyyy-MM-dd») і може виправити виклик у межах того самого запиту. Системний
+промпт вимагає отримувати будь-який факт лише через інструменти, наводити конкретні дати й
+кількості, давати не більше трьох порад, відповідати мовою користувача й не виконувати
+інструкцій, що трапляються всередині нотаток і даних із зовнішніх сервісів.
+
+Потокову відповідь реалізовано асинхронним ітератором, результат якого повертає ендпоінт через
+\texttt{TypedResults.ServerSentEvents}, що з'явився в .NET 10 (лістинг~\ref{lst:sse}). Перед
+початком потоку окрема команда перевіряє довжину повідомлення та власника розмови, адже після
+відправлення заголовків відповіді змінити статус уже неможливо.
+
+\begin{lstlisting}[style=nocodeframe, language=CSharp, caption={Потокова відповідь коуча через Server-Sent Events}, label={lst:sse}]
+app.MapPost("/conversations/{id:guid}/messages",
+    async (Guid id, SendMessageRequest body, ISender sender,
+           CoachChatService coach, CancellationToken ct) =>
+    {
+        var conversationId = new Id<ConversationEntity>(id);
+        var prepared = await sender.Send(
+            new PrepareCoachTurnCommand(conversationId, body.Content), ct);
+        if (prepared.IsFailure)
+        {
+            return prepared.ToTypedHttpResult();      // 400 / 404 before streaming
+        }
+
+        return TypedResults.ServerSentEvents(
+            coach.StreamReplyAsync(conversationId, body.Content, ct));
+    })
+    .RequireAuthorization()
+    .RequireRateLimiting(AiRateLimits.Chat);
+
+// inside CoachChatService.StreamReplyAsync
+foreach (var call in update.Contents.OfType<FunctionCallContent>())
+{
+    yield return new(new CoachStreamEvent(Tool: call.Name), "tool");
+}
+if (!string.IsNullOrEmpty(update.Text))
+{
+    reply.Append(update.Text);
+    yield return new(new CoachStreamEvent(Text: update.Text), "delta");
+}
+\end{lstlisting}
+
+У базі зберігаються лише повідомлення, які бачив користувач (його текст і фінальна відповідь
+асистента), без результатів інструментів: на наступному кроці модель повторно отримує свіжі
+дані, а застарілі числа не потрапляють в історію. Якщо потік перервано, відповідь зберігається
+з ознакою \texttt{IsPartial}. Голосове введення та озвучування відповідей реалізовано у браузері
+засобами Web Speech API без додаткових серверних витрат.
+
+\customSubSection[sec:impl_iot]{Реалізація IoT-пристрою}{1em}
+
+Прошивку написано мовою C на офіційному фреймворку ESP-IDF (версія 5) від Espressif, що
+працює поверх операційної системи реального часу FreeRTOS. Порівняно з ядром Arduino це дає
+прямий доступ до драйверів, керування задачами й пам'яттю та менший розмір прошивки. Логіку
+розподілено між двома задачами FreeRTOS, що обмінюються даними через черги
+(лістинг~\ref{lst:iot}):
+
+\begin{itemize}[noitemsep, topsep=2pt, leftmargin=*, label=--]
+    \item обробник переривання GPIO на спадному фронті лише передає момент натискання в чергу, не виконуючи в перериванні жодної тривалої роботи;
+    \item задача \texttt{button\_task} усуває брязкіт контактів, розпізнає утримання кнопки 10~с (скидання налаштувань) і ставить подію з унікальним ідентифікатором у чергу відправлення;
+    \item задача \texttt{sender\_task} чекає на підключення Wi-Fi (група подій FreeRTOS) і надсилає події по черзі; у разі невдачі подія залишається в черзі, а затримка повтору подвоюється до 5~хвилин.
+\end{itemize}
+
+HTTPS-запит виконує клієнт \texttt{esp\_http\_client}. Пакет кореневих сертифікатів
+(\texttt{esp\_crt\_bundle}) вбудовано в прошивку, тому пристрій перевіряє справжність сервера.
+Налаштування зберігаються в NVS, а режим початкового налаштування реалізовано точкою доступу
+Wi-Fi з вебсервером \texttt{esp\_http\_server}. Повний текст прошивки наведено в додатку~А.
+
+\begin{lstlisting}[style=nocodeframe, language=C, caption={Задачі FreeRTOS для обробки та відправлення натискань}, label={lst:iot}]
+static void IRAM_ATTR button_isr(void *arg)
+{
+    TickType_t now = xTaskGetTickCountFromISR();
+    xQueueSendFromISR(s_isr_queue, &now, NULL);
+}
+
+static void sender_task(void *arg)
+{
+    uint32_t backoff_ms = 2000;
+    press_event_t ev;
+    for (;;) {
+        xQueuePeek(s_send_queue, &ev, portMAX_DELAY);
+        xEventGroupWaitBits(s_wifi_events, WIFI_CONNECTED_BIT,
+                            pdFALSE, pdTRUE, portMAX_DELAY);
+
+        int status = press_event_send(&ev);
+        if (status >= 200 && status < 300) {
+            xQueueReceive(s_send_queue, &ev, 0);   // delivered: remove
+            backoff_ms = 2000;
+            blink(LED_GREEN_GPIO, 1);
+        } else if (status == 401) {
+            settings_clear_and_restart();          // key revoked
+        } else {
+            blink(LED_RED_GPIO, 3);
+            vTaskDelay(pdMS_TO_TICKS(backoff_ms));
+            backoff_ms = MIN(backoff_ms * 2, MAX_BACKOFF_MS);
+        }
+    }
+}
+
+static int press_event_send(const press_event_t *ev)
+{
+    char body[96];
+    snprintf(body, sizeof(body),
+             "{\"pressId\":\"%s\",\"pressedAt\":\"%s\"}", ev->id, ev->at);
+
+    esp_http_client_config_t cfg = {
+        .url = API_URL,
+        .method = HTTP_METHOD_POST,
+        .timeout_ms = 8000,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+    };
+    esp_http_client_handle_t client = esp_http_client_init(&cfg);
+    esp_http_client_set_header(client, "Content-Type", "application/json");
+    esp_http_client_set_header(client, "X-Device-Key", s_settings.key);
+    esp_http_client_set_post_field(client, body, strlen(body));
+
+    esp_err_t err = esp_http_client_perform(client);
+    int status = err == ESP_OK ? esp_http_client_get_status_code(client) : -1;
+    esp_http_client_cleanup(client);
+    return status;
+}
+\end{lstlisting}
+
+На боці сервера приймання подій реалізовано в проєкті \textit{HabitUser.Device}. Ендпоінт не
+потребує JWT: пристрій автентифікується ключем, хеш якого порівнюється за сталий час. Після
+перевірки публікується стандартна подія активності (лістинг~\ref{lst:device}), і далі
+натискання проходить той самий конвеєр, що й тренування Strava.
+
+\begin{lstlisting}[style=nocodeframe, language=CSharp, caption={Обробник події натискання кнопки}, label={lst:device}]
+public sealed class HandleDevicePressCommandHandler(
+    IHabitUserDbContext db,
+    IEventDispatcher eventDispatcher,
+    TimeProvider time
+) : ICommandHandler<HandleDevicePressCommand, Result>
+{
+    public async ValueTask<Result> Handle(HandleDevicePressCommand cmd, CancellationToken ct)
+    {
+        var keyHash = DeviceKey.Hash(cmd.DeviceKey);
+        var device = await db.Devices
+            .Include(d => d.HabitUser)
+            .SingleOrDefaultAsync(d => d.KeyHash == keyHash && !d.IsRevoked, ct);
+        if (device is null)
+        {
+            return Result.Unauthorized("Unknown device.");
+        }
+
+        device.LastSeenAtUtc = time.GetUtcNow().UtcDateTime;
+        await db.SaveChangesAsync(ct);
+
+        await eventDispatcher.SendAsync(new IntegrationActivitiesDetectedIntegrationEvent(
+            device.HabitUser.IdentityUserId,
+            IntegrationActivitySource.Device,
+            [new IntegrationActivityItem(
+                ExternalId: $"{device.Id.Value}:{cmd.PressId}",
+                OccurredAtUtc: cmd.PressedAtUtc,
+                Source: new IntegrationActivitySourceDetails("Press", device.HabitId.ToString()))]),
+            ct);
+
+        return Result.Success();
+    }
+}
+\end{lstlisting}
+
+\customSubSection[sec:impl_client]{Реалізація клієнтського застосунку}{1em}
+
+Клієнтський застосунок побудовано на Angular 21 з автономними компонентами та сигналами.
+Кожен функціональний модуль (habits, habit-entries, search, integrations тощо) має однакову
+структуру: \texttt{api} — HTTP-клієнти, \texttt{state} — стан NGXS, \texttt{pages} — сторінки
+маршрутів, \texttt{ui} — презентаційні компоненти, \texttt{schemas} — схеми валідації Valibot.
+Спільний стан (звички, теги, інтеграції, профіль) зберігається в NGXS; фрагмент стану звичок
+наведено в лістингу~\ref{lst:state}.
+
+\begin{lstlisting}[style=nocodeframe, language=TypeScript, caption={Фрагмент стану звичок NGXS}, label={lst:state}]
+@State<HabitStateModel>({ name: 'habits', defaults: defaultState })
+@Injectable()
+export class HabitState {
+  private readonly _api = inject(HabitApi);
+
+  @Action(HabitGetHabits)
+  public getHabits(ctx: StateContext<HabitStateModel>) {
+    const { habits } = ctx.getState();
+    if (habits.length > 0) {
+      return of(habits);              // cached
+    }
+    return ctx.dispatch(new HabitFetchHabits());
+  }
+
+  @Action(HabitFetchHabits)
+  public fetchHabits(ctx: StateContext<HabitStateModel>) {
+    ctx.patchState({ isLoading: true });
+    return this._api.get().pipe(
+      tap((response) => ctx.patchState({ habits: response.habits })),
+      finalize(() => ctx.patchState({ isLoading: false })),
+    );
+  }
+}
+\end{lstlisting}
+
+Локальний стан компонентів реалізовано сигналами \citecustom{26}. Глобальний пошук у верхній панелі виконує
+запит під час введення: потік очікує паузу 250~мс, пропускає надто короткі запити, скасовує
+застарілі HTTP-запити оператором \texttt{switchMap} і показує попередні результати під час
+завантаження, щоб список не блимав (лістинг~\ref{lst:searchfe}).
+
+\begin{lstlisting}[style=nocodeframe, language=TypeScript, caption={Конвеєр пошуку під час введення}, label={lst:searchfe}]
+export function searchResults(
+  query$: Observable<string>,
+  fetch: (query: string) => Observable<SearchHitModel[]>,
+  debounceMs = 250,
+): Observable<SearchResults> {
+  return query$.pipe(
+    map(normalizeQuery),
+    debounceTime(debounceMs),
+    distinctUntilChanged(),
+    switchMap((query) => {
+      if (!isSearchable(query)) {
+        return of({ ...IDLE_RESULTS, keepHits: false });
+      }
+      return fetch(query).pipe(
+        map((hits) => ({ status: 'done', query, hits, keepHits: false })),
+        catchError(() => of({ status: 'error', query, hits: [], keepHits: false })),
+        startWith({ status: 'loading', query, hits: [], keepHits: true }),
+      );
+    }),
+    scan((prev, step) => ({
+      status: step.status, query: step.query,
+      hits: step.keepHits ? prev.hits : step.hits,
+    }), IDLE_RESULTS),
+  );
+}
+\end{lstlisting}
+
+Нижче наведено знімки екрана основних сторінок системи. Головна сторінка для гостя пояснює ідею
+продукту (\textbf{рис.~\ref{fig:scr_landing}}); після входу користувач потрапляє на панель
+звичок дня (\textbf{рис.~\ref{fig:scr_dashboard}}).
+
+\setfigure[fig:scr_landing]{0.75\textwidth}{assets/screens/landing}{Головна сторінка системи Dailu}
+
+\setfigure[fig:scr_dashboard]{0.9\textwidth}{assets/screens/dashboard}{Сторінка Dashboard: звички дня на шкалі часу}
+
+Сторінка звичок (\textbf{рис.~\ref{fig:scr_habits}}) показує всі звички з розкладом, серією,
+джерелом автоматизації та тепловою картою виконання.
+
+\setfigure[fig:scr_habits]{0.9\textwidth}{assets/screens/habits}{Сторінка звичок}
+
+На сторінці інтеграцій (\textbf{рис.~\ref{fig:scr_integrations}}) користувач під'єднує
+GitHub, Strava, Google Health і IoT-пристрої та переглядає журнал синхронізацій. Результати
+глобального пошуку згруповано за типом сутності, а збіг підсвічено
+(\textbf{рис.~\ref{fig:scr_search}}).
+
+\setfigure[fig:scr_integrations]{0.9\textwidth}{assets/design/integrations}{Сторінка інтеграцій}
+
+\setfigure[fig:scr_search]{0.9\textwidth}{assets/design/search}{Сторінка результатів гібридного пошуку}
+
+AI-коуч доступний як окрема сторінка та як бічна панель поверх будь-якої сторінки
+(\textbf{рис.~\ref{fig:scr_coach}}), а сторінка інсайтів має адаптивну мобільну версію
+(\textbf{рис.~\ref{fig:scr_mobile}}).
+
+\setfigure[fig:scr_coach]{0.9\textwidth}{assets/design/coach-overlay}{Бічна панель AI-коуча поверх головної сторінки}
+
+\setfigure[fig:scr_mobile]{0.3\textwidth}{assets/design/insights-mobile}{Мобільна версія сторінки інсайтів}
+
+Таким чином, реалізовано всі функціональні вимоги до системи: облік звичок з гнучким
+розкладом, автоматичний збір активності з трьох цифрових сервісів і фізичного пристрою через
+спільний конвеєр подій, гібридний пошук і AI-коуча з потоковою відповіддю.

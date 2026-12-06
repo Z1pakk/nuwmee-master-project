@@ -1,0 +1,26 @@
+sequenceDiagram
+    autonumber
+    actor U as Користувач
+    participant FE as Angular (Integrations)
+    participant API as HabitUser.Device
+    participant DEV as ESP32 «Dailu Button»
+    participant B as Шина подій
+
+    rect rgb(245,245,245)
+    note over U,DEV: Прив'язка пристрою
+    U->>FE: «Додати пристрій», вибір звички
+    FE->>API: POST /integrations/devices
+    API->>API: генерація ключа, збереження SHA-256 хешу
+    API-->>FE: deviceId + ключ (показується один раз)
+    U->>DEV: точка доступу Dailu-Setup: Wi-Fi + ключ
+    DEV->>DEV: збереження у NVS
+    end
+
+    note over U,B: Фіксація виконання
+    U->>DEV: натискання кнопки
+    DEV->>API: POST /integrations/devices/events, X-Device-Key
+    API->>API: перевірка хешу ключа, ліміт частоти
+    API->>B: IntegrationActivitiesDetectedIntegrationEvent (Source = Device)
+    API-->>DEV: 202 Accepted
+    DEV->>DEV: підтвердження світлодіодом
+    B->>B: далі — той самий конвеєр, що й для Strava
