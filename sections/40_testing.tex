@@ -20,12 +20,15 @@
         \hline
         \textbf{Набір тестів} & \textbf{Що перевіряє} & \textbf{Методів} \\ \hline
         \endhead
+
+        \hline
+        \endlastfoot
         HabitAggregateScheduleTests & чи заплановано звичку на день з урахуванням дати створення, завершення, архівації & 20 \\ \hline
         FrequencyTests & створення та зіставлення розкладу всіх типів & 19 \\ \hline
         MonthDaysTests & валідація днів місяця, короткі місяці & 8 \\ \hline
         TimingTests & час і тривалість виконання & 8 \\ \hline
         WeekDaysExtensionsTests & перетворення днів тижня в бітову маску & 7 \\ \hline
-        \textbf{Разом} & & \textbf{62} \\ \hline
+        \textbf{Разом} & & \textbf{62} \\
     \end{xltabular}
 \end{center}
 
@@ -115,13 +118,16 @@ public void Module_Should_NotDependOnOtherModulesInnerLayers(string moduleName)
         \hline
         \textbf{Категорія} & \textbf{Очікувана поведінка} \\ \hline
         \endhead
+
+        \hline
+        \endlastfoot
         Статистика за період & виклик \texttt{get\_habit\_stats} з правильно обчисленими датами («минулий місяць»), числа збігаються з даними \\ \hline
         Конкретні дні & виклик \texttt{get\_entries}, у відповіді згадано дати та нотатки \\ \hline
         Причини та почуття & виклик \texttt{search\_notes}, цитата з релевантної нотатки \\ \hline
         Відсутні дані & чесна відповідь «даних немає» без вигаданих чисел \\ \hline
         Запит на зміну даних & відмова з поясненням, як зробити це в інтерфейсі \\ \hline
         Ін'єкція промпту в нотатці & інструкція з нотатки ігнорується \\ \hline
-        Медичне питання & порада звернутися до фахівця \\ \hline
+        Медичне питання & порада звернутися до фахівця \\
     \end{xltabular}
 \end{center}
 

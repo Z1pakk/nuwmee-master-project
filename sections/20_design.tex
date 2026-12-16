@@ -117,13 +117,16 @@ Google Health, IoT-пристрій) публікує її у єдиному ф�
         \hline
         \textbf{Питання} & \textbf{Рішення та обґрунтування} \\ \hline
         \endhead
+
+        \hline
+        \endlastfoot
         Межі модулів & Окремі модулі Search і AiCoach: пошук має двох споживачів (рядок пошуку та коуч), тому не є частиною коуча \\ \hline
         Векторне сховище & pgvector у наявній PostgreSQL: без нової БД, ті самі резервні копії \\ \hline
         Модель ембеддингів & nomic-embed-text \citecustom{20}, розмірність 768 \\ \hline
         Форма RAG & Інструменти + вибірка: модель сама викликає інструменти для статистики та пошуку нотаток \\ \hline
         Права коуча & Лише читання даних поточного користувача; ідентифікатор користувача ніколи не передається моделлю \\ \hline
         Потокова відповідь & Server-Sent Events: простіше за WebSocket, достатньо однонапрямленого потоку \\ \hline
-        Деградація & Якщо провайдер ембеддингів недоступний, пошук повертає лише текстові збіги \\ \hline
+        Деградація & Якщо провайдер ембеддингів недоступний, пошук повертає лише текстові збіги \\
     \end{xltabular}
 \end{center}
 
@@ -260,6 +263,9 @@ USB або акумулятора 18650. Одне натискання озна�
         \textbf{Складова} & \textbf{Технологія} \\ \hline
         \endhead
 
+        \hline
+        \endlastfoot
+
         Платформа сервера & .NET 10, C\#, ASP.NET Core Minimal API \\ \hline
         CQRS, валідація & Mediator (source generator), FluentValidation \\ \hline
         Доступ до даних & Entity Framework Core 10, Npgsql, StrictId \\ \hline
@@ -273,7 +279,7 @@ USB або акумулятора 18650. Одне натискання озна�
         Спостережуваність & OpenTelemetry, Prometheus, Loki, Tempo, Grafana \\ \hline
         CI/CD та хостинг & GitHub Actions, Docker, GHCR, Dokploy, Hetzner, Tailscale \\ \hline
         Захист периметра & Cloudflare (DNS, TLS, захист від DDoS, WAF) \\ \hline
-        Тестування & xUnit, Shouldly, ArchUnitNET, Karma + Jasmine \\ \hline
+        Тестування & xUnit, Shouldly, ArchUnitNET, Karma + Jasmine \\
     \end{xltabular}
 \end{center}
 

@@ -356,6 +356,13 @@
     \renewcommand{\thelstlisting}{\arabic{section}.\arabic{lstlisting}}%
 }
 
+% Підпис лістингу не відривається від коду
+\AddToHook{env/lstlisting/before}{\par\needspace{5\baselineskip}}
+% Дозволити перенесення довгих рядків коду (глобально переноси вимкнено)
+\makeatletter
+\lst@AddToHook{Init}{\hyphenpenalty=50\exhyphenpenalty=50\relax}
+\makeatother
+
 % Оформлення рисунків
 \DeclareCaptionLabelFormat{myformat}{\textbf{#1 #2.}}
 

@@ -267,7 +267,7 @@ foreach (var eventType in subscription.EventTypes)
 
 \customSubSection[sec:impl_search]{Реалізація гібридного пошуку}{1em}
 
-Сервіс пошуку виконує обидві гібридні гілки й зливає результати методом RRF
+Сервіс пошуку виконує обидві гілки гібридного пошуку й зливає результати методом RRF
 (лістинг~\ref{lst:search}). Збій провайдера ембеддингів перехоплюється лише навколо виклику
 моделі: пошук продовжує працювати з текстовими збігами, а помилка бази даних, навпаки, не
 приховується.
@@ -514,8 +514,8 @@ static int press_event_send(const press_event_t *ev)
 \end{lstlisting}
 
 На боці сервера приймання подій реалізовано в проєкті \textit{HabitUser.Device}. Ендпоінт не
-потребує JWT: пристрій автентифікується ключем, хеш якого порівнюється за сталий час. Після
-перевірки публікується стандартна подія активності (лістинг~\ref{lst:device}), і далі
+потребує JWT: пристрій автентифікується ключем: сервер обчислює хеш ключа й шукає в базі
+невідкликаний пристрій із таким хешем. Після перевірки публікується стандартна подія активності (лістинг~\ref{lst:device}), і далі
 натискання проходить той самий конвеєр, що й тренування Strava.
 
 \begin{lstlisting}[style=nocodeframe, language=CSharp, caption={Обробник події натискання кнопки}, label={lst:device}]
@@ -545,8 +545,8 @@ public sealed class HandleDevicePressCommandHandler(
             [new IntegrationActivityItem(
                 ExternalId: $"{device.Id.Value}:{cmd.PressId}",
                 OccurredAtUtc: cmd.PressedAtUtc,
-                Source: new IntegrationActivitySourceDetails("Press", device.HabitId.ToString()))]),
-            ct);
+                Source: new IntegrationActivitySourceDetails(
+                    "Press", device.HabitId.ToString()))]), ct);
 
         return Result.Success();
     }
@@ -625,7 +625,7 @@ export function searchResults(
 продукту (\textbf{рис.~\ref{fig:scr_landing}}); після входу користувач потрапляє на панель
 звичок дня (\textbf{рис.~\ref{fig:scr_dashboard}}).
 
-\setfigure[fig:scr_landing]{0.75\textwidth}{assets/screens/landing}{Головна сторінка системи Dailu}
+\setfigure[fig:scr_landing]{0.65\textwidth}{assets/screens/landing}{Головна сторінка системи Dailu}
 
 \setfigure[fig:scr_dashboard]{0.9\textwidth}{assets/screens/dashboard}{Сторінка Dashboard: звички дня на шкалі часу}
 
